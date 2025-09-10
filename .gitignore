@@ -2,3 +2,7 @@
 .cache/
 *.log
 *.zip
+# Ignore cache and logs
+.cache/
+*.log
+*.zip
