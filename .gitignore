@@ -1,0 +1,4 @@
+# Ignore cache andlogs
+.cache/
+*.log
+*.zip
