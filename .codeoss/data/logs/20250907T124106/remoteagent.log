@@ -1,0 +1,14 @@
+2025-09-07 12:41:06.393 [info] 
+
+
+
+
+2025-09-07 12:41:06.393 [info] Extension host agent started.
+2025-09-07 12:41:06.408 [info] Started initializing default profile extensions in extensions installation folder. file:///home/ibrahimkhalilullah215/.codeoss/extensions
+2025-09-07 12:41:06.414 [info] ComputeTargetPlatform: linux-x64
+2025-09-07 12:41:06.425 [info] Completed initializing default profile extensions in extensions installation folder. file:///home/ibrahimkhalilullah215/.codeoss/extensions
+2025-09-07 12:41:13.311 [info] [127.0.0.1][0cdc9c4f][ManagementConnection] New connection established.
+2025-09-07 12:41:13.402 [info] [127.0.0.1][723ea2bb][ExtensionHostConnection] New connection established.
+2025-09-07 12:41:14.275 [info] [127.0.0.1][723ea2bb][ExtensionHostConnection] <15156> Launched Extension Host Process.
+2025-09-07 12:46:35.323 [info] [127.0.0.1][723ea2bb][ExtensionHostConnection] The client has reconnected.
+2025-09-07 12:46:35.649 [info] [127.0.0.1][0cdc9c4f][ManagementConnection] The client has reconnected.

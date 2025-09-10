@@ -1,0 +1,18 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-svc-deployment
+spec:
+  selector:
+    matchLabels:
+      app: ai-svc
+  template:
+    metadata:
+      labels:
+        app: ai-svc
+    spec:
+      containers:
+      - name: ai-container
+        image: your-ai-image:latest
+        ports:
+        - containerPort: 8080  # <-- MAKE SURE THIS IS 8080

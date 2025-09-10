@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# ai-svc-finalize.sh — set project, verify, ha        kubectl, jq
+ 
+set -e         Auo pipefail
+ok="✅"; fail="❌"; note="📝 "
+say(){ printf "%b %s\n" "$1" "$2"; }
+
+# === Config (change if needed) ===
+PROJECT_ID="${PROJECT_ID:-gke-hackathon-471209}"
+NS="${NS:-default}"
+DEPLOY="${DEPLOY:-ai-svc}"
+SVC="${SVC:-ai-svc-external}"
+APP_LABEL="${APP_LABEL:-app=ai-svc}"
+APP_PORT="${APP_PORT:-8080}"
+HEALTH_PATH="${HEALTH_PATH:-/healthz}"
+SCALE_REPLICAS="${SCALE_REPLICAS:-2}"
+HPA_MIN="${HPA_MIN:-2}"
+HPA_MAX="${HPA_MAX:-10}"
+HPA_CPU="${HPA_CPU:-70}"
+CURL_TIMEOUT="${CURL_TIMEOUT:-6}"
+
+say "$note Setting project to: $PROJECT_ID"
+gcloud config set project "$PROJECT_ID" >/dev/null
+
+for b in kubectl jq gcloud; do
+  command -v "$b" >/dev/null 2>&1 || { say "$fail Missing '$b'"; exit 2; }
+done
+
+# --- Service basics ---
+kubectl -n "$NS" get svc "$SVC" >/dev/null
+svc_json="$(kubectl -n "$NS" get svc "$SVC" -o json)"
+SVC_PORT="$(jq -r '.spec.ports[0].port' <<<"$svc_json")"
+TARGET_PORT="$(jq -r '.spec.ports[0].targetPort' <<<"$svc_json")"
+CLUSTER_IP="$(jq -r '.spec.clusterIP' <<<"$svc_json")"
+EXT_IP="$(jq -r '.status.loadBalancer.ingress[0].ip // .status.loadBalancer.ingress[0].hostname // empty' <<<"$svc_json")"
+say "$ok Service $SVC: port=$SVC_PORT → targetPort=$TARGET_PORT  ClusterIP=$CLUSTER_IP  External=${EXT_IP:-<none>}"
+
+# --- Endpoints must exist ---
+eps_json="$(kubectl -n "$NS" get endpoints "$SVC" -o json 2>/dev/null || true)"
+EP_CNT="$(jq -r '[.subsets[]?.addresses[]?] | length' <<<"$eps_json" 2>/dev/null || echo 0)"
+if [[ "$EP_CNT" -eq 0 ]]; then
+  say "$fail Service has 0 Endpoints — selector mismatch or Pods not Ready."
+  kubectl -n "$NS" describe svc "$SVC" | sed -n '1,120p'
+  kubectl -n "$NS" get pods -l "$APP_LABEL" --show-labels
+  exit 3
+fi
+
+# --- Pick a pod ---
+pods_json="$(kubectl -n "$NS" get pods -l "$APP_LABEL" -o json)"
+POD="$(jq -r '.items[0].metadata.name' <<<"$pods_json")"
+POD_IP="$(jq -r '.items[0].status.podIP' <<<"$pods_json")"
+say "$ok Pod: $POD  IP: $POD_IP"
+
+# --- Ensure a tiny curl pod ---
+kubectl -n "$NS" delete pod netshoot --ignore-not-found >/dev/null 2>&1 || true
+kubectl -n "$NS" run netshoot --image=curlimages/curl:8.8.0 --restart=Never -- sleep 7d >/dev/null
+kubectl -n "$NS" wait --for=condition=Ready pod/netshoot --timeout=60s >/dev/null || true
+
+# --- Health checks ---
+ALL_OK=1
+say "$note Check PodIP: http://$POD_IP:$APP_PORT$HEALTH_PATH"
+if kubectl -n "$NS" exec netshoot -- sh -c "curl -fsS --max-time $CURL_TIMEOUT http://$POD_IP:$APP_PORT$HEALTH_PATH" >/dev/null 2>&1; then
+  say "$ok PodIP responds"
+else
+  say "$fail PodIP failed — wrong port/path or app not listening."
+  kubectl -n "$NS" logs "$POD" --tail=120 || true
+  ALL_OK=0
+fi
+
+say "$note Check ClusterIP: http://$CLUSTER_IP:$SVC_PORT$HEALTH_PATH"
+if kubectl -n "$NS" exec netshoot -- sh -c "curl -fsS --max-time $CURL_TIMEOUT http://$CLUSTER_IP:$SVC_PORT$HEALTH_PATH" >/dev/null 2>&1; then
+  say "$ok ClusterIP responds"
+else
+  say "$fail ClusterIP failed — Service targetPort likely mismatched."
+  ALL_OK=0
+fi
+
+if [[ -n "$EXT_IP" ]]; then
+  say "$note Check External LB: http://$EXT_IP:$SVC_PORT$HEALTH_PATH"
+  if kubectl -n "$NS" exec netshoot -- sh -c "curl -fsS --max-time $((CURL_TIMEOUT+2)) http://$EXT_IP:$SVC_PORT$HEALTH_PATH" >/dev/null 2>&1; then
+    say "$ok External LB responds"
+  else
+    say "$fail External LB failed — LB converging or NetworkPolicy/Firewall."
+    ALL_OK=0
+  fi
+else
+  say "$note No External IP yet."
+fi
+
+# --- Ensure probes on Deployment (applies immediately) ---
+say "$note Applying readiness/liveness probes on Deployment/$DEPLOY"
+CONTAINER_NAME="$(kubectl -n "$NS" get deploy "$DEPLOY" -o jsonpath='{.spec.template.spec.containers[0].name}')"
+PATCH="$(cat <<JSON
+{
+  "spec": {
+    "template": {
+      "spec": {
+        "containers": [
+          {
+            "name": "$CONTAINER_NAME",
+            "readinessProbe": {
+              "httpGet": { "path": "$HEALTH_PATH", "port": $APP_PORT },
+              "initialDelaySeconds": 3,
+              "periodSeconds": 5,
+              "timeoutSeconds": 2
+            },
+            "livenessProbe": {
+              "httpGet": { "path": "$HEALTH_PATH", "port": $APP_PORT },
+              "initialDelaySeconds": 10,
+              "periodSeconds": 10,
+              "timeoutSeconds": 2
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+JSON
+)"
+kubectl -n "$NS" patch deploy "$DEPLOY" --type=strategic -p "$PATCH" >/dev/null
+say "$ok Probes ensured on $DEPLOY"
+
+# --- Scale to 2 replicas (change if you want) ---
+say "$note Scaling $DEPLOY to $SCALE_REPLICAS replicas"
+kubectl -n "$NS" scale deploy "$DEPLOY" --replicas="$SCALE_REPLICAS" >/dev/null
+say "$ok Scaled"
+
+# --- Create/Update HPA ---
+say "$note Applying HPA (min=$HPA_MIN max=$HPA_MAX cpu%=$HPA_CPU)"
+cat <<YAML | kubectl -n "$NS" apply -f - >/dev/null
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ${DEPLOY}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ${DEPLOY}
+  minReplicas: ${HPA_MIN}
+  maxReplicas: ${HPA_MAX}
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: ${HPA_CPU}
+YAML
+say "$ok HPA applied"
+
+# --- Clean up netshoot ---
+kubectl

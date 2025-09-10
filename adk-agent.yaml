@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adk-catalog-agent
+  labels: { app: adk-catalog-agent }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: adk-catalog-agent }
+  template:
+    metadata:
+      labels: { app: adk-catalog-agent }
+    spec:
+      serviceAccountName: adk-svc
+      containers:
+      - name: adk
+        image: asia-south1-docker.pkg.dev/gke-hackathon-471209/apps/adk-catalog-agent:v1
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: GOOGLE_CLOUD_PROJECT
+          value: "gke-hackathon-471209"
+        - name: GOOGLE_CLOUD_LOCATION
+          value: "us-central1"
+        - name: AI_SVC
+          value: "http://ai-svc:8080"
+        - name: PORT
+          value: "8080"
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet: { path: /list-apps, port: 8080 }
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: { path: /list-apps, port: 8080 }
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: "200m"
+            memory: "256Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: adk-catalog-agent
+spec:
+  selector: { app: adk-catalog-agent }
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: adk-catalog-agent-external
+spec:
+  selector: { app: adk-catalog-agent }
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+  type: LoadBalancer
